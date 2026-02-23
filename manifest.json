@@ -1,0 +1,21 @@
+{
+  "name": "Planner & Tracker",
+  "short_name": "Planner",
+  "description": "予定管理と家計簿が一つになったプライベートアプリ",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f8f9fa",
+  "theme_color": "#ff7675",
+  "icons": [
+    {
+      "src": "assets/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "assets/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}
