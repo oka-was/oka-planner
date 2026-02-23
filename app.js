@@ -1,8 +1,7 @@
 // app.js - UI Control & Navigation logic
 
 document.addEventListener('DOMContentLoaded', () => {
-    // Check for private mode / localStorage availability (Edge Case ②)
-    checkStorageAvailability();
+    // NOTE: checkStorageAvailability() は showModal() 定義後に呼び出す（L133以降）
 
     // DOM Elements
     const navItems = document.querySelectorAll('.nav-item');
@@ -139,6 +138,9 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('btn-warning-close').addEventListener('click', () => {
         document.getElementById('warning-modal').classList.add('hidden');
     });
+
+    // showModal 定義済み → ここで安全に呼び出し
+    checkStorageAvailability();
 
     // --- Data Safety Check ---
     function checkStorageAvailability() {

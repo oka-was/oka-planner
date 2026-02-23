@@ -8,7 +8,7 @@ let dbPromise;
 function initDB() {
     if (!dbPromise) {
         dbPromise = idb.openDB(DB_NAME, DB_VERSION, {
-            async upgrade(db) { // Make upgrade function async
+            async upgrade(db, oldVersion, newVersion, transaction) {
                 // Store 1: Events (Schedule)
                 if (!db.objectStoreNames.contains('events')) {
                     const eventStore = db.createObjectStore('events', { keyPath: 'id', autoIncrement: true });
@@ -27,9 +27,8 @@ function initDB() {
                     db.createObjectStore('settings', { keyPath: 'key' });
                 }
 
-                // Seed default settings if empty (only on upgrade/creation)
-                const tx = db.transaction('settings', 'readwrite');
-                const store = tx.objectStore('settings');
+                // Seed default settings — versionchange transaction を使用（iOS Safari 互換）
+                const store = transaction.objectStore('settings');
 
                 const existingTags = await store.get('tags');
                 if (!existingTags) {
@@ -66,7 +65,7 @@ function initDB() {
                     await store.put({ key: 'billing_cycle', day: 1 }); // 1 = 1st of month. 32 = end of month
                 }
 
-                await tx.done; // Ensure all seeding operations complete before upgrade finishes
+                // versionchange transaction は idb が自動で完了させる（手動 tx.done 不要）
             },
         });
     }
