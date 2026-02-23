@@ -436,7 +436,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const lastBackup = await getSetting('last_backup');
         const display = document.getElementById('last-backup-date');
         if (lastBackup && lastBackup.date) {
-            const dt = new Date(lastBackup.date);
+            const dt = new Date(lastBackup.date.replace(/-/g, '/'));
             display.textContent = `${dt.getFullYear()}/${dt.getMonth() + 1}/${dt.getDate()} ${dt.getHours()}:${String(dt.getMinutes()).padStart(2, '0')}`;
 
             // Warning if older than 7 days
