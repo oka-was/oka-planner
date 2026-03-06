@@ -41,6 +41,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // Update header title
         headerTitle.textContent = titleMap[targetId] || 'PWA App';
+
+        if (targetId === 'view-expense') {
+            populateExpenseCategories();
+        }
+        if (targetId === 'view-settings') {
+            renderCategorySettings();
+        }
     }
 
     // Nav Item Click
@@ -211,29 +218,36 @@ document.addEventListener('DOMContentLoaded', () => {
             progressEl.style.backgroundColor = 'var(--acc-secondary)'; // Normal Blue
         }
 
-        updateChart(expenses);
+        populateExpenseCategories();
+        await updateChart(expenses);
     }
 
     // --- Chart.js Integration ---
     let myChart = null;
-    function updateChart(expenses) {
+    async function updateChart(expenses) {
         const ctx = document.getElementById('expense-pie-chart').getContext('2d');
 
-        // aggregate by category
-        const catMap = {};
+        // カテゴリ名マップを作成（非同期 — await必須）
+        const recCats = await getSetting('categories');
+        const catNameMap = {};
+        (recCats?.value || []).forEach(c => catNameMap[c.id] = c.name);
+
+        // カテゴリIDではなく「カテゴリ名」で集計
+        const aggMap = {};
         expenses.forEach(e => {
-            catMap[e.category] = (catMap[e.category] || 0) + e.amount;
+            const catName = catNameMap[e.category] || 'その他';
+            aggMap[catName] = (aggMap[catName] || 0) + e.amount;
         });
 
-        const labels = Object.keys(catMap);
-        const data = Object.values(catMap);
+        const labels = Object.keys(aggMap);
+        const data = Object.values(aggMap);
 
         if (myChart) {
             myChart.destroy();
         }
 
         if (labels.length === 0) {
-            return; // Draw nothing
+            return; // データなしは描画しない
         }
 
         myChart = new Chart(ctx, {
@@ -252,7 +266,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 responsive: true,
                 maintainAspectRatio: false,
                 plugins: {
-                    legend: { position: 'bottom', labels: { color: 'var(--text-primary)' } }
+                    legend: { position: 'bottom', labels: { color: '#ffffff' } },
+                    tooltip: {
+                        titleColor: '#ffffff',
+                        bodyColor: '#ffffff'
+                    }
                 }
             }
         });
@@ -338,6 +356,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 document.querySelectorAll('.cal-day').forEach(el => el.classList.remove('selected'));
                 cell.classList.add('selected');
                 document.getElementById('event-date').value = dtStr;
+                openDayDetailModal(dtStr, dayEvents, dayExpenses);
             });
 
             calGrid.appendChild(cell); // FIX: append cell, not d
@@ -357,8 +376,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // --- Modal Logic ---
     const eventModal = document.getElementById('event-modal');
+    let currentEditingEventId = null;
 
     document.getElementById('btn-add-event').addEventListener('click', async () => {
+        currentEditingEventId = null; // ★ 新規追加モードに切替
         // Populate Tags select
         const tags = await getSetting('tags') || { value: [] };
         const select = document.getElementById('event-tag');
@@ -392,10 +413,27 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
 
-        await addEvent(title, dt, tag);
+        if (currentEditingEventId) {
+            // 編集モード：上書き保存
+            const db = await initDB();
+            await db.put('events', { id: currentEditingEventId, title, date: dt, tagId: tag });
+            currentEditingEventId = null; // リセット
+        } else {
+            // 新規追加モード
+            await addEvent(title, dt, tag);
+        }
+
         eventModal.classList.add('hidden');
         document.getElementById('event-title').value = '';
-        renderCalendar();
+        await renderCalendar();
+
+        // 詳細モーダルを再描画して最新状態を表示
+        const db = await initDB();
+        const allEventsForDay = (await db.getAllFromIndex('events', 'date')).filter(e => e.date === dt);
+        const allExpensesForMonth = await getExpensesByMonth(dt.substring(0, 7));
+        const dayExpenses = allExpensesForMonth.filter(e => e.date === dt);
+        openDayDetailModal(dt, allEventsForDay, dayExpenses);
+
         updateDashboard(); // Update upcoming events list (impl later)
     });
 
@@ -433,6 +471,216 @@ document.addEventListener('DOMContentLoaded', () => {
         URL.revokeObjectURL(url);
     });
 
+    // --- Day Detail Modal Logic [Step 2] ---
+    async function openDayDetailModal(dateStr, dayEvents, dayExpenses) {
+        const modal = document.getElementById('day-detail-modal');
+        const dateParts = dateStr.split('-');
+        document.getElementById('day-detail-date').textContent = `${dateParts[0]}年${parseInt(dateParts[1])}月${parseInt(dateParts[2])}日`;
+
+        const recCats = await getSetting('categories');
+        const catMap = {};
+        (recCats?.value || []).forEach(c => catMap[c.id] = c);
+
+        const recTags = await getSetting('tags');
+        const tagMap = {};
+        (recTags?.value || []).forEach(t => tagMap[t.id] = t);
+
+        // Function to escape HTML to prevent XSS
+        const escapeHTML = (str) => {
+            if (!str) return '';
+            return str.replace(/[&<>'"]/g,
+                tag => ({
+                    '&': '&amp;',
+                    '<': '&lt;',
+                    '>': '&gt;',
+                    "'": '&#39;',
+                    '"': '&quot;'
+                }[tag])
+            );
+        };
+
+        const evtList = document.getElementById('day-detail-events');
+        evtList.innerHTML = dayEvents.length
+            ? dayEvents.map(e => {
+                const tag = tagMap[e.tagId];
+                const safeTitle = escapeHTML(e.title);
+                const safeTagName = tag ? escapeHTML(tag.name) : '';
+                return `<li>
+                    <div style="flex:1;">
+                        <span>${safeTitle}</span>
+                        ${tag ? `<span class="cat-tag" style="background-color:${tag.color}">${safeTagName}</span>` : ''}
+                    </div>
+                    <div style="display:flex; gap:8px;">
+                        <button class="icon-btn btn-detail-evt-edit" data-id="${e.id}">🖊️</button>
+                        <button class="icon-btn btn-detail-evt-del" data-id="${e.id}">🗑️</button>
+                    </div>
+                </li>`;
+            }).join('')
+            : '<li class="empty">予定なし</li>';
+
+        const expList = document.getElementById('day-detail-expenses');
+        expList.innerHTML = dayExpenses.length
+            ? dayExpenses.map(e => {
+                const cat = catMap[e.category] || { name: e.category, color: '#ccc' };
+                const safeMemo = escapeHTML(e.memo);
+                const safeCatName = escapeHTML(cat.name);
+                return `<li>
+                    <div style="flex:1;">
+                        <span>¥${e.amount.toLocaleString()}</span>
+                        <span class="cat-tag" style="background-color:${cat.color}">${safeCatName}</span>
+                        ${e.memo ? `<span class="memo-text">${safeMemo}</span>` : ''}
+                    </div>
+                    <div style="display:flex; gap:8px;">
+                        <button class="icon-btn btn-detail-exp-edit" data-id="${e.id}">🖊️</button>
+                        <button class="icon-btn btn-detail-exp-del" data-id="${e.id}">🗑️</button>
+                    </div>
+                </li>`;
+            }).join('')
+            : '<li class="empty">支出なし</li>';
+
+        modal.classList.remove('hidden');
+
+        // --- 支出の編集・削除イベントバインド ---
+        document.querySelectorAll('.btn-detail-exp-edit').forEach(btn => {
+            btn.addEventListener('click', async (e) => {
+                const id = Number(e.currentTarget.dataset.id);
+                currentEditingExpenseId = id;
+                currentEditingExpenseDateStr = dateStr; // openDayDetailModal の引数 dateStr を参照
+
+                // カテゴリ select を populate
+                const rec = await getSetting('categories');
+                const categories = rec?.value || [];
+                const sel = document.getElementById('edit-exp-category');
+                sel.innerHTML = '';
+                categories.forEach(cat => {
+                    const opt = document.createElement('option');
+                    opt.value = cat.id;
+                    opt.textContent = cat.name;
+                    sel.appendChild(opt);
+                });
+
+                // 対象支出データをDBから取得してフォームにセット
+                const db = await initDB();
+                const exp = await db.get('expenses', id);
+                document.getElementById('edit-exp-amount').value = exp.amount;
+                document.getElementById('edit-exp-category').value = exp.category;
+                document.getElementById('edit-exp-memo').value = exp.memo || '';
+
+                document.getElementById('expense-edit-modal').classList.remove('hidden');
+            });
+        });
+
+        document.querySelectorAll('.btn-detail-exp-del').forEach(btn => {
+            btn.addEventListener('click', async (e) => {
+                const id = Number(e.currentTarget.dataset.id);
+                if (confirm('この支出を削除しますか？')) {
+                    const db = await initDB();
+                    await db.delete('expenses', id);
+                    document.getElementById('day-detail-modal').classList.add('hidden');
+                    await renderCalendar();
+                    updateDashboard(); // グラフ・合計金額も更新
+                }
+            });
+        });
+
+        // --- 予定の編集・削除イベントバインド ---
+        document.querySelectorAll('.btn-detail-evt-edit').forEach(btn => {
+            btn.addEventListener('click', async (e) => {
+                const id = Number(e.currentTarget.dataset.id);
+                currentEditingEventId = id; // ★ 編集モードに切替
+
+                // 対象イベントをDBから取得
+                const db = await initDB();
+                const evt = await db.get('events', id);
+
+                // タグ select を populate（btn-add-event と同じ処理）
+                const tags = await getSetting('tags') || { value: [] };
+                const select = document.getElementById('event-tag');
+                select.innerHTML = '';
+                tags.value.forEach(t => {
+                    const opt = document.createElement('option');
+                    opt.value = t.id;
+                    opt.textContent = t.name;
+                    select.appendChild(opt);
+                });
+
+                // フォームに既存データをセット
+                document.getElementById('event-title').value = evt.title;
+                document.getElementById('event-date').value = evt.date;
+                document.getElementById('event-tag').value = evt.tagId || '';
+
+                eventModal.classList.remove('hidden');
+            });
+        });
+
+        document.querySelectorAll('.btn-detail-evt-del').forEach(btn => {
+            btn.addEventListener('click', async (e) => {
+                const id = Number(e.currentTarget.dataset.id);
+                if (confirm('この予定を削除しますか？')) {
+                    const db = await initDB();
+                    await db.delete('events', id);
+                    document.getElementById('day-detail-modal').classList.add('hidden');
+                    renderCalendar();
+                }
+            });
+        });
+    }
+
+    document.getElementById('btn-day-detail-close').addEventListener('click', () => {
+        document.getElementById('day-detail-modal').classList.add('hidden');
+    });
+
+    document.getElementById('day-detail-overlay').addEventListener('click', () => {
+        document.getElementById('day-detail-modal').classList.add('hidden');
+    });
+
+    // --- Expense Edit Modal Logic [Step 8] ---
+    let currentEditingExpenseId = null;
+    let currentEditingExpenseDateStr = null;
+
+    document.getElementById('btn-edit-exp-cancel')?.addEventListener('click', () => {
+        document.getElementById('expense-edit-modal').classList.add('hidden');
+    });
+
+    document.getElementById('expense-edit-overlay')?.addEventListener('click', () => {
+        document.getElementById('expense-edit-modal').classList.add('hidden');
+    });
+
+    document.getElementById('btn-edit-exp-save')?.addEventListener('click', async () => {
+        const amount = parseInt(document.getElementById('edit-exp-amount').value, 10);
+        const category = document.getElementById('edit-exp-category').value;
+        const memo = document.getElementById('edit-exp-memo').value;
+
+        if (!amount || amount <= 0) {
+            alert('金額を入力してください');
+            return;
+        }
+
+        const db = await initDB();
+        // 元レコードを取得して日付等を保持したまま上書き
+        const original = await db.get('expenses', currentEditingExpenseId);
+        await db.put('expenses', { ...original, amount, category, memo });
+
+        document.getElementById('expense-edit-modal').classList.add('hidden');
+
+        // カレンダー・グラフ・ダッシュボードをすべて更新
+        await renderCalendar();
+        await updateDashboard();
+
+        // 詳細モーダルを再描画
+        if (currentEditingExpenseDateStr) {
+            const dateStr = currentEditingExpenseDateStr;
+            const allEventsForDay = (await db.getAllFromIndex('events', 'date'))
+                .filter(ev => ev.date === dateStr);
+            const allExpensesForMonth = await getExpensesByMonth(dateStr.substring(0, 7));
+            const dayExpenses = allExpensesForMonth.filter(ex => ex.date === dateStr);
+            openDayDetailModal(dateStr, allEventsForDay, dayExpenses);
+
+            currentEditingExpenseId = null;
+            currentEditingExpenseDateStr = null;
+        }
+    });
+
     // --- Backup & Restore Logic ---
     async function updateLastBackupDate() {
         const lastBackup = await getSetting('last_backup');
@@ -450,6 +698,147 @@ document.addEventListener('DOMContentLoaded', () => {
                 display.style.color = 'var(--text-secondary)';
             }
         }
+    }
+
+    // --- Category Management Logic [Step 3] ---
+    async function populateExpenseCategories() {
+        const rec = await getSetting('categories');
+        const categories = rec?.value || [];
+        const sel = document.getElementById('expense-category');
+        if (!sel) return;
+
+        const currentVal = sel.value;
+        sel.innerHTML = '';
+        categories.forEach(cat => {
+            const opt = document.createElement('option');
+            opt.value = cat.id;
+            opt.textContent = cat.name;
+            sel.appendChild(opt);
+        });
+        if (currentVal) sel.value = currentVal;
+    }
+
+    async function renderCategorySettings() {
+        const rec = await getSetting('categories');
+        const categories = rec?.value || [];
+        const list = document.getElementById('category-settings-list');
+        if (!list) return;
+
+        list.innerHTML = '';
+        categories.forEach(cat => {
+            // Function to escape HTML to prevent XSS
+            const escapeHTML = (str) => {
+                return str.replace(/[&<>'"]/g,
+                    tag => ({
+                        '&': '&amp;',
+                        '<': '&lt;',
+                        '>': '&gt;',
+                        "'": '&#39;',
+                        '"': '&quot;'
+                    }[tag])
+                );
+            };
+            const safeName = escapeHTML(cat.name);
+
+            const li = document.createElement('li');
+            li.innerHTML = `
+                <div style="display:flex; align-items:center; gap:12px;">
+                    <div style="width:20px; height:20px; border-radius:10px; background-color:${cat.color}"></div>
+                    <span>${safeName}</span>
+                </div>
+                <div style="display:flex; gap:8px;">
+                    <button class="icon-btn btn-cat-edit" data-id="${cat.id}">🖊️</button>
+                    <button class="icon-btn btn-cat-delete" data-id="${cat.id}" data-name="${safeName}">🗑️</button>
+                </div>
+            `;
+            list.appendChild(li);
+        });
+
+        // Bind Edit
+        list.querySelectorAll('.btn-cat-edit').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const id = btn.dataset.id;
+                const cat = categories.find(c => c.id === id);
+                openCategoryModal(cat);
+            });
+        });
+
+        // Bind Delete
+        list.querySelectorAll('.btn-cat-delete').forEach(btn => {
+            btn.addEventListener('click', async () => {
+                const id = btn.dataset.id;
+                const name = btn.dataset.name;
+                if (confirm(`カテゴリ「${name}」を削除しますか？\n紐付いている支出データは「その他」に変更されます。`)) {
+                    await deleteCategory(id, name);
+                }
+            });
+        });
+    }
+
+    let currentEditingCatId = null;
+    const catModal = document.getElementById('category-edit-modal');
+
+    function openCategoryModal(cat = null) {
+        currentEditingCatId = cat ? cat.id : null;
+        document.getElementById('category-modal-title').textContent = cat ? 'カテゴリの編集' : 'カテゴリの追加';
+        document.getElementById('edit-cat-name').value = cat ? cat.name : '';
+        document.getElementById('edit-cat-color').value = cat ? cat.color : '#74b9ff';
+        catModal.classList.remove('hidden');
+    }
+
+    document.getElementById('btn-add-category')?.addEventListener('click', () => openCategoryModal());
+    document.getElementById('btn-cat-cancel')?.addEventListener('click', () => catModal.classList.add('hidden'));
+    document.getElementById('category-edit-overlay')?.addEventListener('click', () => catModal.classList.add('hidden'));
+
+    document.getElementById('btn-cat-save')?.addEventListener('click', async () => {
+        const name = document.getElementById('edit-cat-name').value.trim();
+        const color = document.getElementById('edit-cat-color').value;
+        if (!name) return alert('名前を入力してください');
+
+        const rec = await getSetting('categories');
+        let categories = rec?.value || [];
+
+        if (currentEditingCatId) {
+            // Update
+            categories = categories.map(c => c.id === currentEditingCatId ? { ...c, name, color } : c);
+        } else {
+            // Add
+            const newId = 'cat_' + Date.now();
+            categories.push({ id: newId, name, color });
+        }
+
+        await setSetting('categories', { value: categories });
+        catModal.classList.add('hidden');
+        renderCategorySettings();
+        populateExpenseCategories();
+    });
+
+    async function deleteCategory(id, name) {
+        const rec = await getSetting('categories');
+        let categories = rec?.value || [];
+        categories = categories.filter(c => c.id !== id);
+
+        // Protection: Replace category in expenses
+        await replaceCategoryInExpenses(id);
+
+        await setSetting('categories', { value: categories });
+        renderCategorySettings();
+        populateExpenseCategories();
+    }
+
+    async function replaceCategoryInExpenses(deletedId) {
+        const db = await initDB();
+        const tx = db.transaction('expenses', 'readwrite');
+        const store = tx.objectStore('expenses');
+        let cursor = await store.openCursor();
+        while (cursor) {
+            if (cursor.value.category === deletedId) {
+                const updated = { ...cursor.value, category: 'other' }; // Fallback to 'other' ID
+                await cursor.update(updated);
+            }
+            cursor = await cursor.continue();
+        }
+        await tx.done;
     }
 
     // Call on load for settings view
